@@ -1,0 +1,22 @@
+# Render Blueprint (ixtiyoriy) — backend'ni bitta tugma bilan yaratish uchun
+services:
+  - type: web
+    name: bron1ar-api
+    runtime: python
+    plan: free
+    region: frankfurt
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: BOT_TOKEN
+        sync: false
+      - key: BOT_USERNAME
+        value: bron1ar_bot
+      - key: DATABASE_URL
+        sync: false
+      - key: FRONTEND_URL
+        value: https://bron1ar-app.netlify.app

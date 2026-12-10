@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.db
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+
+# Muhit va maxfiy fayllar
+.env
+.env.*
+!.env.example
+.netlify
+.DS_Store

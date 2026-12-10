@@ -1,0 +1,260 @@
+"""To'liq oqim testi: bron → bekor → avtomatik e'lon → birinchi tasdiqlagan oladi.
+
+Ishga tushirish:  cd backend && python -m pytest -q
+"""
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import time
+from datetime import timedelta
+from urllib.parse import urlencode
+
+# Postgres'da sinash: TEST_DATABASE_URL=postgresql://user:pass@localhost/db python -m pytest
+os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL", "sqlite+aiosqlite:///./test_bron.db")
+os.environ["DEV_MODE"] = "1"
+os.environ["TELEGRAM_DRY_RUN"] = "1"
+os.environ["BOT_TOKEN"] = "123456:TEST_TOKEN"
+os.environ["FRONTEND_URL"] = "https://bron-app.netlify.app"
+
+if os.path.exists("test_bron.db"):
+    os.remove("test_bron.db")
+
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+
+from app import bg  # noqa: E402
+from app import telegram as tg  # noqa: E402
+from app.config import WEBHOOK_SECRET  # noqa: E402
+from app.db import Base, engine, init_db  # noqa: E402
+from app.main import app  # noqa: E402
+from app.utils import today_local  # noqa: E402
+
+OWNER, A, B, C = "1:Salon egasi", "2:Aziza", "3:Bekzod", "4:Charos"
+
+
+def h(user: str) -> dict:
+    return {"X-Dev-User": user}
+
+
+def sent(method: str, chat_id=None) -> list[dict]:
+    return [
+        m for m in tg.SENT
+        if m["method"] == method and (chat_id is None or str(m.get("chat_id")) == str(chat_id))
+    ]
+
+
+def make_init_data(user: dict, token: str = "123456:TEST_TOKEN") -> str:
+    fields = {"auth_date": str(int(time.time())), "query_id": "AAE", "user": json.dumps(user)}
+    check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    fields["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+
+def callback(user_id: int, data: str, message_id: int) -> dict:
+    return {
+        "update_id": message_id,
+        "callback_query": {
+            "id": f"cq{user_id}{message_id}",
+            "from": {"id": user_id, "first_name": f"U{user_id}"},
+            "data": data,
+            "message": {"message_id": message_id, "chat": {"id": user_id, "type": "private"}},
+        },
+    }
+
+
+@pytest.fixture(scope="module")
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_full_flow():
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+    await init_db()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as api:
+        # --- initData imzosi tekshiruvi
+        good = make_init_data({"id": 99, "first_name": "Imzo"})
+        r = await api.get("/api/me", headers={"Authorization": f"tma {good}"})
+        assert r.status_code == 200 and r.json()["user"]["tg_id"] == 99
+        bad = make_init_data({"id": 99, "first_name": "Imzo"}, token="1:WRONG")
+        r = await api.get("/api/me", headers={"Authorization": f"tma {bad}"})
+        assert r.status_code == 401
+
+        # --- Tashkilot, xizmat, jadval
+        r = await api.post(
+            "/api/owner/business",
+            json={"name": "Lola go‘zallik saloni", "category": "salon", "address": "Buxoro, Navoiy ko‘chasi 5",
+                  "channel": "lola_salon"},
+            headers=h(OWNER),
+        )
+        assert r.status_code == 200, r.text
+        biz = r.json()["business"]
+        assert biz["channel"] == "@lola_salon"
+
+        r = await api.post("/api/owner/services", json={"name": "Soch olish", "duration_min": 60, "price": 80000},
+                           headers=h(OWNER))
+        svc = r.json()
+        tomorrow = (today_local() + timedelta(days=1)).isoformat()
+        r = await api.post(
+            "/api/owner/slots/bulk",
+            json={"service_id": svc["id"], "date": tomorrow, "start": "09:00", "end": "12:00", "master": "Dilnoza"},
+            headers=h(OWNER),
+        )
+        assert r.json() == {"created": 3, "skipped": 0}
+        # Takroriy yaratish dublikat qilmaydi
+        r = await api.post(
+            "/api/owner/slots/bulk",
+            json={"service_id": svc["id"], "date": tomorrow, "start": "09:00", "end": "12:00", "master": "Dilnoza"},
+            headers=h(OWNER),
+        )
+        assert r.json()["created"] == 0
+
+        r = await api.get(f"/api/businesses/{biz['id']}/slots", headers=h(A))
+        slots = r.json()
+        assert len(slots) == 3 and slots[0]["time"] == "09:00"
+        slot_id = slots[0]["id"]
+
+        # --- B va C obuna bo'ladi (bo'sh vaqt chiqsa xabar ber)
+        for u in (B, C):
+            r = await api.post(f"/api/businesses/{biz['id']}/subscribe", json={}, headers=h(u))
+            assert r.json()["subscribed"] is True
+
+        # --- A bron qiladi
+        r = await api.post(f"/api/slots/{slot_id}/book", headers=h(A))
+        assert r.status_code == 200, r.text
+        booking_a = r.json()
+        assert booking_a["recovered"] is False
+        await bg.drain()
+        assert any("Yangi bron" in m["text"] for m in sent("sendMessage", 1))
+
+        # Band vaqtni boshqasi ololmaydi
+        r = await api.post(f"/api/slots/{slot_id}/book", headers=h(B))
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "taken"
+
+        # --- A bekor qiladi → avtomatik e'lon
+        tg.SENT.clear()
+        r = await api.post(f"/api/bookings/{booking_a['id']}/cancel", headers=h(A))
+        assert r.status_code == 200, r.text
+        await bg.drain()
+        offers_b = [m for m in sent("sendMessage", 3) if "Bo‘sh vaqt chiqdi" in m["text"]]
+        offers_c = [m for m in sent("sendMessage", 4) if "Bo‘sh vaqt chiqdi" in m["text"]]
+        assert len(offers_b) == 1 and len(offers_c) == 1
+        assert not [m for m in sent("sendMessage", 2) if "Bo‘sh vaqt chiqdi" in m["text"]]  # bekor qilganga emas
+        assert json.loads(offers_b[0]["reply_markup"])["inline_keyboard"][0][0]["callback_data"] == f"claim:{slot_id}"
+        assert sent("sendMessage", "@lola_salon"), "kanalga ham e'lon qilinishi kerak"
+        owner_msgs = [m["text"] for m in sent("sendMessage", 1)]
+        assert any("Mijoz bronni bekor qildi" in t and "<b>2</b> ta obunachiga" in t for t in owner_msgs)
+
+        # Lentada "hot" bo'lib turadi
+        r = await api.get("/api/slots/free", headers=h(A))
+        feed = r.json()
+        assert feed[0]["id"] == slot_id and feed[0]["hot"] is True
+
+        # --- B va C bir vaqtda "Band qilish"ni bosadi — faqat bittasi oladi
+        tg.SENT.clear()
+        hdr = {"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET}
+        r1, r2 = await asyncio.gather(
+            api.post("/tg/webhook", json=callback(3, f"claim:{slot_id}", 5001), headers=hdr),
+            api.post("/tg/webhook", json=callback(4, f"claim:{slot_id}", 5002), headers=hdr),
+        )
+        assert r1.status_code == r2.status_code == 200
+        await bg.drain()
+        answers = sent("answerCallbackQuery")
+        wins = [a for a in answers if "sizniki" in a["text"]]
+        losses = [a for a in answers if "birinchi bo‘lib" in a["text"]]
+        assert len(wins) == 1 and len(losses) == 1, answers
+
+        r = await api.get(f"/api/owner/slots?date={tomorrow}", headers=h(OWNER))
+        s0 = next(s for s in r.json()["slots"] if s["id"] == slot_id)
+        assert s0["status"] == "booked" and s0["booking"]["recovered"] is True
+        owner_msgs = [m["text"] for m in sent("sendMessage", 1)]
+        assert any("qayta band qilindi" in t and "80 000 so‘m" in t for t in owner_msgs)
+        # Kanal posti "band qilindi" ga o'zgaradi
+        assert any(m["chat_id"] == "@lola_salon" and "allaqachon band" in m["text"]
+                   for m in sent("editMessageText"))
+
+        # Webhook maxfiy kalitsiz rad etiladi
+        r = await api.post("/tg/webhook", json=callback(3, "claim:1", 1))
+        assert r.status_code == 403
+
+        # --- Telefon orqali yozilgan mijoz, keyin ega bo'shatadi → e'lon
+        slot2 = slots[1]["id"]
+        r = await api.post(f"/api/owner/slots/{slot2}/manual-book", json={"name": "Gulnora opa", "phone": "+998901234567"},
+                           headers=h(OWNER))
+        assert r.status_code == 200, r.text
+        tg.SENT.clear()
+        r = await api.post(f"/api/owner/slots/{slot2}/release", headers=h(OWNER))
+        assert r.status_code == 200, r.text
+        await bg.drain()
+        assert [m for m in sent("sendMessage", 3) if "Bo‘sh vaqt chiqdi" in m["text"]]
+
+        # Mini App orqali A egallaydi
+        r = await api.post(f"/api/slots/{slot2}/book", headers=h(A))
+        assert r.status_code == 200 and r.json()["recovered"] is True
+        await bg.drain()
+
+        # --- Statistika
+        r = await api.get("/api/owner/stats", headers=h(OWNER))
+        st = r.json()
+        assert st["recovered"] == 2 and st["recovered_revenue"] == 160000, st
+        assert st["cancelled"] == 2 and st["released"] == 2 and st["subscribers"] == 2
+        assert st["events"][0]["winner"] is not None
+
+        r = await api.get("/api/my/bookings", headers=h(A))
+        assert len(r.json()["upcoming"]) == 1
+
+        r = await api.get("/api/owner/slots/days", headers=h(OWNER))
+        day = next(d for d in r.json() if d["date"] == tomorrow)
+        assert day == {"date": tomorrow, "free": 1, "booked": 2}
+
+        # Bot: /start va /bronlarim
+        tg.SENT.clear()
+        r = await api.post("/tg/webhook", headers=hdr, json={
+            "update_id": 1, "message": {"message_id": 1, "from": {"id": 2, "first_name": "Aziza"},
+                                        "chat": {"id": 2, "type": "private"}, "text": "/bronlarim"}})
+        assert r.status_code == 200
+        texts = [m["text"] for m in sent("sendMessage", 2)]
+        assert any("Faol bronlaringiz: 1" in t for t in texts)
+
+        r = await api.post("/tg/webhook", headers=hdr, json={
+            "update_id": 2, "message": {"message_id": 2, "from": {"id": 7, "first_name": "Yangi"},
+                                        "chat": {"id": 7, "type": "private"}, "text": f"/start slot_{slots[2]['id']}"}})
+        assert any(f"claim:{slots[2]['id']}" in m.get("reply_markup", "") for m in sent("sendMessage", 7))
+
+
+@pytest.mark.anyio
+async def test_race_ten_clients():
+    """10 ta mijoz bir vaqtda bitta bo'shagan vaqtni olishga urinadi — faqat 1 tasi oladi."""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as api:
+        r = await api.get("/api/owner/business", headers=h(OWNER))
+        biz = r.json()["business"]
+        svc = biz["services"][0]
+        day = (today_local() + timedelta(days=2)).isoformat()
+        r = await api.post("/api/owner/slots/bulk", headers=h(OWNER),
+                           json={"service_id": svc["id"], "date": day, "start": "15:00", "end": "16:00"})
+        assert r.json()["created"] == 1
+        r = await api.get(f"/api/owner/slots?date={day}", headers=h(OWNER))
+        sid = r.json()["slots"][0]["id"]
+        results = await asyncio.gather(
+            *(api.post(f"/api/slots/{sid}/book", headers=h(f"{100 + i}:Mijoz{i}")) for i in range(10))
+        )
+        codes = sorted(r.status_code for r in results)
+        assert codes.count(200) == 1 and codes.count(409) == 9, codes
+        await bg.drain()
+
+
+@pytest.mark.anyio
+async def test_new_user_parallel_requests():
+    """Yangi foydalanuvchining bir vaqtdagi birinchi so'rovlari 500 bermasligi kerak."""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as api:
+        rs = await asyncio.gather(*(api.get("/api/me", headers=h("555:Parallel")) for _ in range(6)),
+                                  api.get("/api/slots/free", headers=h("555:Parallel")))
+        assert all(r.status_code == 200 for r in rs), [r.status_code for r in rs]
