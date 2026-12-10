@@ -22,7 +22,12 @@ engine = create_async_engine(
     DB_URL,
     pool_pre_ping=not IS_SQLITE,
     pool_recycle=300 if not IS_SQLITE else -1,
-    **({} if IS_SQLITE else {"pool_size": 5, "max_overflow": 5}),
+    **(
+        {}
+        if IS_SQLITE
+        # Neon pooler (PgBouncer) bilan prepared statement muammosi bo'lmasligi uchun
+        else {"pool_size": 5, "max_overflow": 5, "connect_args": {"prepare_threshold": None}}
+    ),
 )
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
