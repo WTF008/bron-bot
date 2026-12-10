@@ -258,3 +258,77 @@ async def test_new_user_parallel_requests():
         rs = await asyncio.gather(*(api.get("/api/me", headers=h("555:Parallel")) for _ in range(6)),
                                   api.get("/api/slots/free", headers=h("555:Parallel")))
         assert all(r.status_code == 200 for r in rs), [r.status_code for r in rs]
+
+
+@pytest.mark.anyio
+async def test_admin_panel():
+    from sqlalchemy import inspect, text
+
+    # Avto-migratsiya: yangi ustun eski bazaga qo'shiladi
+    async with engine.begin() as conn:
+        await conn.execute(text("ALTER TABLE users DROP COLUMN is_blocked"))
+    await init_db()
+    async with engine.connect() as conn:
+        cols = await conn.run_sync(lambda c: {x["name"] for x in inspect(c).get_columns("users")})
+    assert "is_blocked" in cols
+
+    ADMIN = "6862946049:Ali"
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as api:
+        assert (await api.get("/api/admin/overview", headers=h(A))).status_code == 403
+        r = await api.get("/api/me", headers=h(ADMIN))
+        assert r.json()["user"]["is_admin"] is True
+
+        r = await api.get("/api/admin/overview", headers=h(ADMIN))
+        assert r.status_code == 200, r.text
+        ov = r.json()
+        assert ov["recovered"] >= 2 and ov["recovered_revenue"] >= 160000 and ov["businesses"] == 1
+        assert ov["top"][0]["revenue"] >= 160000
+
+        r = await api.get("/api/admin/businesses", headers=h(ADMIN))
+        biz = r.json()[0]
+        assert biz["stats"]["recovered"] >= 2 and biz["owner"]["tg_id"] == 1
+
+        # Tashkilotni bloklash
+        tg.SENT.clear()
+        r = await api.post(f"/api/admin/businesses/{biz['id']}/block", headers=h(ADMIN))
+        assert r.json()["is_active"] is False
+        await bg.drain()
+        assert any("bloklandi" in m["text"] for m in sent("sendMessage", 1))
+        assert (await api.get("/api/slots/free", headers=h(A))).json() == []
+        assert (await api.get("/api/owner/stats", headers=h(OWNER))).status_code == 403
+        assert (await api.get("/api/owner/business", headers=h(OWNER))).json()["business"]["is_active"] is False
+        # Bloklangan tashkilotda bron qilib bo'lmaydi
+        free_id = None
+        r = await api.get(f"/api/owner/slots/days", headers=h(OWNER))
+        assert r.status_code == 403
+        await api.post(f"/api/admin/businesses/{biz['id']}/unblock", headers=h(ADMIN))
+        feed = (await api.get("/api/slots/free", headers=h(A))).json()
+        free_id = feed[0]["id"]
+        await api.post(f"/api/admin/businesses/{biz['id']}/block", headers=h(ADMIN))
+        r = await api.post(f"/api/slots/{free_id}/book", headers=h(A))
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "biz_inactive"
+        await api.post(f"/api/admin/businesses/{biz['id']}/unblock", headers=h(ADMIN))
+
+        # Foydalanuvchini bloklash
+        users = (await api.get("/api/admin/users?q=Aziza", headers=h(ADMIN))).json()
+        aziza = users[0]
+        assert aziza["stats"]["bookings"] >= 2
+        await api.post(f"/api/admin/users/{aziza['id']}/block", headers=h(ADMIN))
+        r = await api.get("/api/me", headers=h(A))
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "blocked"
+        await api.post(f"/api/admin/users/{aziza['id']}/unblock", headers=h(ADMIN))
+        assert (await api.get("/api/me", headers=h(A))).status_code == 200
+        me_admin = (await api.get("/api/admin/users?q=6862946049", headers=h(ADMIN))).json()[0]
+        assert (await api.post(f"/api/admin/users/{me_admin['id']}/block", headers=h(ADMIN))).status_code == 400
+
+        # Bronlar va xabar yuborish
+        rec = (await api.get("/api/admin/bookings?status=recovered", headers=h(ADMIN))).json()
+        assert len(rec) >= 2 and all(b["recovered"] for b in rec)
+        tg.SENT.clear()
+        r = await api.post("/api/admin/broadcast", json={"text": "Yangi tashkilotlar qo‘shildi!", "target": "all"},
+                           headers=h(ADMIN))
+        n = r.json()["queued"]
+        await bg.drain()
+        assert len([m for m in sent("sendMessage") if "Yangi tashkilotlar" in m["text"]]) == n
+        assert any("Xabar yuborildi" in m["text"] for m in sent("sendMessage", 6862946049))

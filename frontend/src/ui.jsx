@@ -113,16 +113,18 @@ export const Icons = {
   flame: I(<path d="M12 22c4 0 7-2.7 7-6.8 0-3.1-1.9-5.6-3.6-7.4-.4 1.9-1.4 3.2-2.7 3.7.3-3.1-1-6.1-3.7-8.5C9 6.5 5 9.4 5 15.2 5 19.3 8 22 12 22Z" />),
   pin: I(<><path d="M12 21s-7-6.1-7-11.5A7 7 0 0 1 19 9.5C19 14.9 12 21 12 21Z" /><circle cx="12" cy="9.5" r="2.5" /></>),
   ticket: I(<><path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5V10a2 2 0 0 0 0 4v2.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5V14a2 2 0 0 0 0-4Z" /><path d="M14 6v12" strokeDasharray="2 2.5" /></>),
+  shield: I(<><path d="M12 3 5 6v5.5c0 4.3 3 8 7 9.5 4-1.5 7-5.2 7-9.5V6Z" /><path d="m9 12 2 2 4-4" /></>),
   store: I(<><path d="M4 9.5 5.5 4h13L20 9.5" /><path d="M4 9.5a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0" /><path d="M5.5 12v8h13v-8" /><path d="M10 20v-4.5h4V20" /></>),
 }
 
-export function TabBar({ tab, setTab, badges = {} }) {
+export function TabBar({ tab, setTab, badges = {}, showAdmin = false }) {
   const tabs = [
     ['feed', 'Bo‘sh vaqtlar', Icons.flame],
     ['places', 'Joylar', Icons.pin],
     ['mine', 'Bronlarim', Icons.ticket],
     ['biz', 'Biznesim', Icons.store],
   ]
+  if (showAdmin) tabs.push(['admin', 'Admin', Icons.shield])
   return (
     <nav className="tabbar">
       {tabs.map(([key, label, Icon]) => (

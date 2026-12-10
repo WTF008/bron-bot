@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 
+from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -46,3 +47,27 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_add_missing_columns)
+
+
+def _add_missing_columns(sync_conn) -> None:
+    """Oddiy avto-migratsiya: modelga qo'shilgan yangi ustunlarni mavjud jadvalga qo'shadi."""
+    insp = inspect(sync_conn)
+    dialect = sync_conn.dialect
+    for table in Base.metadata.sorted_tables:
+        if not insp.has_table(table.name):
+            continue
+        existing = {c["name"] for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in existing:
+                continue
+            ddl = f'ALTER TABLE {table.name} ADD COLUMN {col.name} {col.type.compile(dialect=dialect)}'
+            default = getattr(col.default, "arg", None)
+            if isinstance(default, bool):
+                literal = str(int(default)) if IS_SQLITE else ("TRUE" if default else "FALSE")
+                ddl += f" DEFAULT {literal}"
+            elif isinstance(default, (int, float)):
+                ddl += f" DEFAULT {default}"
+            elif isinstance(default, str):
+                ddl += " DEFAULT '" + default.replace("'", "''") + "'"
+            sync_conn.execute(text(ddl))

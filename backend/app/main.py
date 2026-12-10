@@ -9,7 +9,7 @@ from . import services
 from . import telegram as tg
 from .config import BACKEND_URL, FRONTEND_URL, TELEGRAM_DRY_RUN, WEBHOOK_SECRET
 from .db import init_db
-from .routers import bot, client, owner
+from .routers import admin, bot, client, owner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
@@ -97,6 +97,7 @@ app.add_middleware(
 
 app.include_router(client.router)
 app.include_router(owner.router)
+app.include_router(admin.router)
 app.include_router(bot.router)
 
 

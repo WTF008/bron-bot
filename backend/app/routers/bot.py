@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from .. import bg, services
 from .. import telegram as tg
-from ..auth import upsert_user
+from ..auth import is_admin, upsert_user
 from ..config import FRONTEND_URL, WEBHOOK_SECRET
 from ..db import SessionLocal
 from ..models import Booking, Business, Slot, User
@@ -67,6 +67,10 @@ async def handle_message(msg: dict) -> None:
     async with SessionLocal() as db:
         user = await upsert_user(db, msg["from"])
         user.bot_started = True
+        if user.is_blocked and not is_admin(user):
+            await db.commit()
+            await tg.send_message(chat_id, "⛔ Hisobingiz administrator tomonidan bloklangan.")
+            return
 
         contact = msg.get("contact")
         if contact and contact.get("user_id") == msg["from"]["id"]:
@@ -85,6 +89,12 @@ async def handle_message(msg: dict) -> None:
             await cmd_start(db, user, chat_id, payload)
         elif text.startswith("/bronlarim"):
             await cmd_my_bookings(db, user, chat_id)
+        elif text.startswith("/admin") and is_admin(user):
+            await tg.send_message(
+                chat_id,
+                "🛡 <b>Admin panel</b>\n\nTashkilotlar, foydalanuvchilar, bronlar, umumiy statistika va xabar yuborish.",
+                open_app_kb("🛡 Admin panelni ochish", "tab=admin"),
+            )
         elif text.startswith("/biznes"):
             await tg.send_message(
                 chat_id,
@@ -183,6 +193,9 @@ async def handle_callback(cq: dict) -> None:
         if is_private:
             user.bot_started = True
         await db.commit()
+        if user.is_blocked and not is_admin(user):
+            await tg.answer_callback(cq_id, "⛔ Hisobingiz bloklangan", show_alert=True)
+            return
 
         if action == "claim" and arg.isdigit():
             try:

@@ -11,6 +11,13 @@ export function OwnerPage({ me, reloadMe, refreshKey }) {
 
   if (!me) return <div className="page"><Skeleton n={3} /></div>
   if (!biz) return <Onboarding onCreated={reloadMe} />
+  if (biz.is_active === false) {
+    return (
+      <div className="page">
+        <Empty icon="⛔" title={`${biz.name} bloklangan`} text="Tashkilotingiz administrator tomonidan vaqtincha bloklangan. Bo‘sh vaqtlaringiz mijozlarga ko‘rinmaydi. Batafsil ma’lumot uchun administratorga murojaat qiling." />
+      </div>
+    )
+  }
 
   return (
     <div className="page">

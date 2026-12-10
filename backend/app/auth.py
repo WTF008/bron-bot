@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .config import BOT_TOKEN, DEV_MODE, INIT_DATA_MAX_AGE
+from .config import ADMIN_TG_IDS, BOT_TOKEN, DEV_MODE, INIT_DATA_MAX_AGE
 from .db import IS_SQLITE, get_db
 from .models import Business, User
 
@@ -83,6 +83,18 @@ async def current_user(
 
     user = await upsert_user(db, tg_user)
     await db.commit()
+    if user.is_blocked and not is_admin(user):
+        raise HTTPException(403, {"code": "blocked", "message": "Hisobingiz administrator tomonidan bloklangan"})
+    return user
+
+
+def is_admin(user: User) -> bool:
+    return user.tg_id in ADMIN_TG_IDS
+
+
+async def admin_user(user: User = Depends(current_user)) -> User:
+    if not is_admin(user):
+        raise HTTPException(403, "Faqat administrator uchun")
     return user
 
 
@@ -92,4 +104,6 @@ async def owner_business(
     biz = (await db.execute(select(Business).where(Business.owner_id == user.id))).scalar_one_or_none()
     if biz is None:
         raise HTTPException(404, "Sizda hali tashkilot yo‘q")
+    if not biz.is_active:
+        raise HTTPException(403, {"code": "biz_blocked", "message": "Tashkilotingiz administrator tomonidan bloklangan"})
     return biz

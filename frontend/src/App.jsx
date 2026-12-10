@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, hasAuth } from './api'
 import { BusinessPage, FeedPage, MyBookingsPage, OutsideTelegram, PlacesPage, SlotSheet } from './client'
 import { OwnerPage } from './owner'
+import { AdminPage } from './admin'
 import { BOT_USERNAME, onBackButton, startParam } from './tg'
 import { TabBar, WakingBanner } from './ui'
 
@@ -9,7 +10,7 @@ function initialRoute() {
   const p = new URLSearchParams(location.search)
   const route = { tab: 'feed', stack: [], slot: null }
   const tab = p.get('tab')
-  if (['feed', 'places', 'mine', 'biz'].includes(tab)) route.tab = tab
+  if (['feed', 'places', 'mine', 'biz', 'admin'].includes(tab)) route.tab = tab
   const slot = p.get('slot') || (startParam.startsWith('slot_') ? startParam.slice(5) : null)
   const biz = p.get('business') || (startParam.startsWith('b_') ? startParam.slice(2) : null)
   if (biz && /^\d+$/.test(biz)) { route.tab = 'places'; route.stack = [{ type: 'business', id: Number(biz) }] }
@@ -24,8 +25,12 @@ export default function App() {
   const [slotId, setSlotId] = useState(route.slot)
   const [me, setMe] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
+  const [blocked, setBlocked] = useState(false)
 
-  const reloadMe = useCallback(() => api('/api/me').then(setMe).catch(() => setMe({ user: null, business: null })), [])
+  const reloadMe = useCallback(() => api('/api/me').then(setMe).catch((e) => {
+    if (e.code === 'blocked') setBlocked(true)
+    setMe({ user: null, business: null })
+  }), [])
   useEffect(() => { if (hasAuth) reloadMe() }, [reloadMe])
 
   const setTab = (t) => { setStack([]); setTabState(t); window.scrollTo(0, 0) }
@@ -41,6 +46,16 @@ export default function App() {
   }, [slotId, stack.length])
 
   if (!hasAuth) return <OutsideTelegram bot={BOT_USERNAME} />
+  if (blocked) {
+    return (
+      <div className="center-screen">
+        <div style={{ fontSize: 60 }}>⛔</div>
+        <h1 className="h1">Hisob bloklangan</h1>
+        <div className="sub">Hisobingiz administrator tomonidan bloklangan.</div>
+      </div>
+    )
+  }
+  const isAdmin = Boolean(me?.user?.is_admin)
 
   const top = stack[stack.length - 1]
   let page
@@ -48,12 +63,13 @@ export default function App() {
   else if (tab === 'feed') page = <FeedPage openSlot={openSlot} refreshKey={refreshKey} />
   else if (tab === 'places') page = <PlacesPage openBusiness={openBusiness} />
   else if (tab === 'mine') page = <MyBookingsPage openSlot={openSlot} openBusiness={openBusiness} refreshKey={refreshKey} onChanged={bump} />
+  else if (tab === 'admin' && isAdmin) page = <AdminPage />
   else page = <OwnerPage me={me} reloadMe={reloadMe} refreshKey={refreshKey} />
 
   return (
     <div className="app">
       {page}
-      <TabBar tab={tab} setTab={setTab} />
+      <TabBar tab={tab} setTab={setTab} showAdmin={isAdmin} />
       <WakingBanner />
       <SlotSheet
         slotId={slotId}

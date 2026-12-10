@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import telegram as tg
 from .config import BOT_USERNAME, FRONTEND_URL
 from .db import SessionLocal
-from .models import Booking, Offer, OfferMessage, Slot, Subscription, User
+from .models import Booking, Business, Offer, OfferMessage, Slot, Subscription, User
 from .utils import as_utc, category_label, esc, fmt_price, fmt_when, utcnow
 
 log = logging.getLogger("services")
@@ -126,7 +126,12 @@ async def claim_slot(
     # Shartli UPDATE — Postgres qatorni qulflaydi, ikkinchi so'rov 0 qator qaytaradi
     res = await db.execute(
         update(Slot)
-        .where(Slot.id == slot_id, Slot.status == "free", Slot.start_at > now)
+        .where(
+            Slot.id == slot_id,
+            Slot.status == "free",
+            Slot.start_at > now,
+            Slot.business_id.in_(select(Business.id).where(Business.is_active.is_(True))),
+        )
         .values(status="booked")
         .returning(Slot.id)
         .execution_options(synchronize_session=False)
@@ -138,6 +143,8 @@ async def claim_slot(
             raise BookingError("Bunday vaqt topilmadi", "not_found", 404)
         if as_utc(slot.start_at) <= now:
             raise BookingError("Bu vaqt o‘tib ketdi", "expired", 410)
+        if not slot.business.is_active:
+            raise BookingError("Bu tashkilot vaqtincha faol emas", "biz_inactive", 409)
         mine = (
             await db.execute(
                 select(Booking.id).where(
@@ -228,6 +235,8 @@ async def broadcast_offer(offer_id: int, exclude_user_id: int | None = None, not
             return 0
         slot = offer.slot
         biz = slot.business
+        if not biz.is_active:
+            return 0
 
         subs = (
             await db.execute(
@@ -240,7 +249,7 @@ async def broadcast_offer(offer_id: int, exclude_user_id: int | None = None, not
         recipients = {
             s.client.tg_id
             for s in subs
-            if s.client_id != exclude_user_id and s.client_id != biz.owner_id
+            if s.client_id != exclude_user_id and s.client_id != biz.owner_id and not s.client.is_blocked
         }
 
         text = offer_text(slot)

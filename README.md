@@ -29,6 +29,14 @@ mijoz vaqtni oladi. Tashkilot bo‘sh vaqt sababli yo‘qotiladigan daromadni ka
 - Ixtiyoriy: e’lonlarni Telegram kanalga ham yuborish (bot kanalga admin bo‘lishi kerak)
 - Mijozlar uchun havola: `https://t.me/bron1ar_bot?start=b_<id>`
 
+**Bosh admin** (`ADMIN_TG_IDS`, standart: 6862946049)
+- Mini App’da 5-bo‘lim «Admin» faqat adminga ko‘rinadi; botda `/admin` buyrug‘i
+- Umumiy statistika: foydalanuvchilar, tashkilotlar, bronlar, platforma bo‘yicha saqlab qolingan daromad, TOP tashkilotlar
+- Tashkilotlar: qidiruv, har biri bo‘yicha statistika, bloklash / faollashtirish (egasiga xabar boradi)
+- Foydalanuvchilar: qidiruv (ism, @username, telefon, ID), bron/bekor/kelmagan soni, bloklash
+- Bronlar: barcha bronlar, holat bo‘yicha filtr (faol, bekor, qayta sotilgan)
+- Xabar: hammaga / mijozlarga / tashkilotlarga bot orqali e’lon
+
 ## «Birinchi tasdiqlagan oladi» qanday kafolatlanadi
 
 ```sql

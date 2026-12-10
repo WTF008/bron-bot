@@ -31,3 +31,6 @@ TZ = ZoneInfo(_env("APP_TZ", "Asia/Tashkent"))
 
 # initData necha soniyagacha yaroqli (7 kun)
 INIT_DATA_MAX_AGE = int(_env("INIT_DATA_MAX_AGE", str(7 * 24 * 3600)))
+
+# Bosh adminlar (vergul bilan): ADMIN_TG_IDS=6862946049,123
+ADMIN_TG_IDS = {int(x) for x in _env("ADMIN_TG_IDS", "6862946049").split(",") if x.strip().isdigit()}

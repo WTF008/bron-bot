@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api", tags=["client"])
 
 
 @router.get("/me")
-async def me(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def me(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):  # noqa: D103
     biz = (await db.execute(select(Business).where(Business.owner_id == user.id))).scalar_one_or_none()
     return {"user": user_out(user), "business": business_out(biz) if biz else None}
 
@@ -95,6 +95,9 @@ async def business_free_slots(
     _: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    biz = await db.get(Business, business_id)
+    if biz is None or not biz.is_active:
+        return []
     now = utcnow()
     stmt = select(Slot).where(
         Slot.business_id == business_id,

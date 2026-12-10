@@ -87,6 +87,11 @@ class ManualBookIn(BaseModel):
     phone: str = Field(default="", max_length=32)
 
 
+class BroadcastIn(BaseModel):
+    text: str = Field(min_length=2, max_length=3500)
+    target: str = Field(default="all", pattern="^(all|owners|clients)$")
+
+
 class SubscribeIn(BaseModel):
     service_id: int | None = None
 
@@ -94,12 +99,16 @@ class SubscribeIn(BaseModel):
 # ------------------------------------------------------------------ javoblar
 
 def user_out(u: User) -> dict:
+    from .config import ADMIN_TG_IDS
+
     return {
         "id": u.id,
         "tg_id": u.tg_id,
         "name": u.display_name,
         "username": u.username,
         "phone": u.phone,
+        "is_admin": u.tg_id in ADMIN_TG_IDS,
+        "is_blocked": bool(u.is_blocked),
     }
 
 
@@ -119,6 +128,7 @@ def business_out(b: Business, **extra) -> dict:
         "phone": b.phone,
         "description": b.description,
         "channel": b.channel,
+        "is_active": b.is_active,
         "services": [service_out(s) for s in b.services if s.is_active],
         **extra,
     }
