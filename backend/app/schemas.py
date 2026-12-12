@@ -108,6 +108,7 @@ def user_out(u: User) -> dict:
         "username": u.username,
         "phone": u.phone,
         "is_admin": u.tg_id in ADMIN_TG_IDS,
+        "can_own": u.tg_id in ADMIN_TG_IDS or bool(u.can_own),
         "is_blocked": bool(u.is_blocked),
     }
 

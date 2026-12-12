@@ -33,6 +33,17 @@ from app.main import app  # noqa: E402
 from app.utils import today_local  # noqa: E402
 
 OWNER, A, B, C = "1:Salon egasi", "2:Aziza", "3:Bekzod", "4:Charos"
+ADMIN = "5491229635:Admin"
+
+
+async def grant_owner(api, dev_user: str) -> None:
+    """Admin foydalanuvchiga «tashkilot egasi» huquqini beradi."""
+    tg_id = int(dev_user.split(":")[0])
+    await api.get("/api/me", headers=h(dev_user))
+    users = (await api.get(f"/api/admin/users?q={tg_id}", headers=h(ADMIN))).json()
+    uid = next(u["id"] for u in users if u["tg_id"] == tg_id)
+    r = await api.post(f"/api/admin/users/{uid}/grant-owner", headers=h(ADMIN))
+    assert r.json()["can_own"] is True
 
 
 def h(user: str) -> dict:
@@ -85,6 +96,16 @@ async def test_full_flow():
         bad = make_init_data({"id": 99, "first_name": "Imzo"}, token="1:WRONG")
         r = await api.get("/api/me", headers={"Authorization": f"tma {bad}"})
         assert r.status_code == 401
+
+        # --- Ruxsatsiz foydalanuvchi «Biznesim»ga kira olmaydi
+        r = await api.post("/api/owner/business", json={"name": "Begona"}, headers=h(OWNER))
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "no_owner_access"
+        assert (await api.get("/api/owner/business", headers=h(OWNER))).status_code == 403
+        assert (await api.get("/api/me", headers=h(OWNER))).json()["user"]["can_own"] is False
+        await grant_owner(api, OWNER)
+        assert (await api.get("/api/me", headers=h(OWNER))).json()["user"]["can_own"] is True
+        await bg.drain()
+        assert any("tashkilot egasi huquqi" in m["text"] for m in sent("sendMessage", 1))
 
         # --- Tashkilot, xizmat, jadval
         r = await api.post(
@@ -272,10 +293,11 @@ async def test_admin_panel():
         cols = await conn.run_sync(lambda c: {x["name"] for x in inspect(c).get_columns("users")})
     assert "is_blocked" in cols
 
-    ADMIN = "6862946049:Ali"
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as api:
         assert (await api.get("/api/admin/overview", headers=h(A))).status_code == 403
+        # Eski ID endi admin emas
+        assert (await api.get("/api/admin/overview", headers=h("6862946049:Eski"))).status_code == 403
         r = await api.get("/api/me", headers=h(ADMIN))
         assert r.json()["user"]["is_admin"] is True
 
@@ -310,6 +332,14 @@ async def test_admin_panel():
         assert r.status_code == 409 and r.json()["detail"]["code"] == "biz_inactive"
         await api.post(f"/api/admin/businesses/{biz['id']}/unblock", headers=h(ADMIN))
 
+        # Egalik huquqini olib qo'yish → «Biznesim» yopiladi, qayta berish → ochiladi
+        owner_row = next(u for u in (await api.get("/api/admin/users?q=1", headers=h(ADMIN))).json() if u["tg_id"] == 1)
+        assert owner_row["can_own"] is True and owner_row["business"]
+        await api.post(f"/api/admin/users/{owner_row['id']}/revoke-owner", headers=h(ADMIN))
+        assert (await api.get("/api/owner/stats", headers=h(OWNER))).status_code == 403
+        await api.post(f"/api/admin/users/{owner_row['id']}/grant-owner", headers=h(ADMIN))
+        assert (await api.get("/api/owner/stats", headers=h(OWNER))).status_code == 200
+
         # Foydalanuvchini bloklash
         users = (await api.get("/api/admin/users?q=Aziza", headers=h(ADMIN))).json()
         aziza = users[0]
@@ -319,7 +349,8 @@ async def test_admin_panel():
         assert r.status_code == 403 and r.json()["detail"]["code"] == "blocked"
         await api.post(f"/api/admin/users/{aziza['id']}/unblock", headers=h(ADMIN))
         assert (await api.get("/api/me", headers=h(A))).status_code == 200
-        me_admin = (await api.get("/api/admin/users?q=6862946049", headers=h(ADMIN))).json()[0]
+        me_admin = next(u for u in (await api.get("/api/admin/users?q=5491229635", headers=h(ADMIN))).json()
+                        if u["tg_id"] == 5491229635)
         assert (await api.post(f"/api/admin/users/{me_admin['id']}/block", headers=h(ADMIN))).status_code == 400
 
         # Bronlar va xabar yuborish
@@ -331,7 +362,7 @@ async def test_admin_panel():
         n = r.json()["queued"]
         await bg.drain()
         assert len([m for m in sent("sendMessage") if "Yangi tashkilotlar" in m["text"]]) == n
-        assert any("Xabar yuborildi" in m["text"] for m in sent("sendMessage", 6862946049))
+        assert any("Xabar yuborildi" in m["text"] for m in sent("sendMessage", 5491229635))
 
 
 @pytest.mark.anyio
@@ -350,6 +381,7 @@ async def test_waitlist_past_clients_reminders():
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as api:
         # Yangi tashkilot — obunachisi yo'q
         O2, P, Q, W = "40:Avto egasi", "41:Pulat", "42:Qodir", "43:Vali"
+        await grant_owner(api, O2)
         await api.post("/api/owner/business", json={"name": "Turbo Avto", "category": "avtoservis"}, headers=h(O2))
         svc = (await api.post("/api/owner/services", json={"name": "Moy almashtirish", "duration_min": 60,
                                                              "price": 150000}, headers=h(O2))).json()

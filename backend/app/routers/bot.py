@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from .. import bg, services
 from .. import telegram as tg
-from ..auth import is_admin, upsert_user
+from ..auth import can_own, is_admin, upsert_user
 from ..config import FRONTEND_URL, WEBHOOK_SECRET
 from ..db import SessionLocal
 from ..models import Booking, Business, Mute, Slot, Subscription, User
@@ -94,6 +94,13 @@ async def handle_message(msg: dict) -> None:
                 chat_id,
                 "🛡 <b>Admin panel</b>\n\nTashkilotlar, foydalanuvchilar, bronlar, umumiy statistika va xabar yuborish.",
                 open_app_kb("🛡 Admin panelni ochish", "tab=admin"),
+            )
+        elif text.startswith("/biznes") and not can_own(user):
+            await tg.send_message(
+                chat_id,
+                "🏢 «Biznesim» paneli faqat administrator ruxsat bergan tashkilotlar uchun.\n\n"
+                "Tashkilotingizni qo‘shmoqchi bo‘lsangiz, administratorga murojaat qiling. "
+                f"Sizning Telegram ID: <code>{user.tg_id}</code>",
             )
         elif text.startswith("/biznes"):
             await tg.send_message(

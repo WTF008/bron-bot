@@ -169,6 +169,17 @@ function Users() {
   }, [q, toast])
   useEffect(() => { const t = setTimeout(load, q ? 300 : 0); return () => clearTimeout(t) }, [load, q])
 
+  async function toggleOwner(u) {
+    const grant = !u.can_own
+    if (!(await confirmDialog(grant
+      ? `${u.name} ga tashkilot egasi huquqi berilsinmi? Unda «Biznesim» bo‘limi ochiladi va botdan xabar boradi.`
+      : `${u.name} dan tashkilot egasi huquqi olinsinmi? «Biznesim» bo‘limi yopiladi (tashkiloti o‘chmaydi).`))) return
+    try {
+      await api(`/api/admin/users/${u.id}/${grant ? 'grant-owner' : 'revoke-owner'}`, { method: 'POST' })
+      toast(grant ? '🏢 Tashkilot egasi huquqi berildi' : 'Huquq olib qo‘yildi', 'success'); load()
+    } catch (e) { toast(e.message, 'error') }
+  }
+
   async function toggle(u) {
     const block = !u.is_blocked
     if (!(await confirmDialog(block ? `${u.name} bloklansinmi? U bron qila olmaydi va botdan foydalana olmaydi.` : `${u.name} blokdan chiqarilsinmi?`))) return
@@ -180,6 +191,9 @@ function Users() {
 
   return (
     <>
+      <div className="notice" style={{ marginBottom: 12 }}>
+        «Biznesim» bo‘limi faqat <b>🏢 Ega qilish</b> bosilgan foydalanuvchilarga ochiladi. Foydalanuvchi ro‘yxatda chiqishi uchun botga kamida bir marta <code>/start</code> bosgan bo‘lishi kerak — ID bo‘yicha qidiring.
+      </div>
       <input className="input" placeholder="🔎  Ism, @username, telefon yoki Telegram ID" value={q} onChange={(e) => setQ(e.target.value)} style={{ marginBottom: 12 }} />
       {!list ? <Skeleton n={5} /> : list.length === 0 ? <Empty icon="👥" title="Topilmadi" /> : (
         <div className="group">
@@ -195,6 +209,7 @@ function Users() {
                   {u.username ? `@${u.username} · ` : ''}{u.phone ? `${u.phone} · ` : ''}ID {u.tg_id}
                 </div>
                 {u.business && <div className="hint ellipsis">🏢 {u.business}</div>}
+                {u.can_own && !u.is_admin && <span className="badge ok" style={{ marginTop: 4 }}>🏢 Tashkilot egasi huquqi</span>}
                 <div className="row wrap" style={{ gap: 5, marginTop: 5 }}>
                   <span className="badge">{u.stats.bookings} bron</span>
                   {u.stats.cancelled > 0 && <span className="badge">{u.stats.cancelled} bekor</span>}
@@ -204,7 +219,10 @@ function Users() {
                 </div>
               </div>
               {!u.is_admin && (
-                <button className={`btn sm ${u.is_blocked ? 'ok' : 'danger'}`} onClick={() => toggle(u)}>{u.is_blocked ? 'Ochish' : 'Bloklash'}</button>
+                <div className="row" style={{ flexDirection: 'column', gap: 6, alignItems: 'stretch' }}>
+                  <button className={`btn sm ${u.can_own ? '' : 'primary'}`} onClick={() => toggleOwner(u)}>{u.can_own ? 'Egalikni olish' : '🏢 Ega qilish'}</button>
+                  <button className={`btn sm ${u.is_blocked ? 'ok' : 'danger'}`} onClick={() => toggle(u)}>{u.is_blocked ? 'Ochish' : 'Bloklash'}</button>
+                </div>
               )}
             </div>
           ))}

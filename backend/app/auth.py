@@ -92,6 +92,19 @@ def is_admin(user: User) -> bool:
     return user.tg_id in ADMIN_TG_IDS
 
 
+def can_own(user: User) -> bool:
+    return is_admin(user) or bool(user.can_own)
+
+
+async def owner_user(user: User = Depends(current_user)) -> User:
+    """«Biznesim» paneli faqat admin ruxsat bergan foydalanuvchilar uchun."""
+    if not can_own(user):
+        raise HTTPException(
+            403, {"code": "no_owner_access", "message": "Bu bo‘lim faqat administrator ruxsat bergan tashkilotlar uchun"}
+        )
+    return user
+
+
 async def admin_user(user: User = Depends(current_user)) -> User:
     if not is_admin(user):
         raise HTTPException(403, "Faqat administrator uchun")
@@ -99,7 +112,7 @@ async def admin_user(user: User = Depends(current_user)) -> User:
 
 
 async def owner_business(
-    user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+    user: User = Depends(owner_user), db: AsyncSession = Depends(get_db)
 ) -> Business:
     biz = (await db.execute(select(Business).where(Business.owner_id == user.id))).scalar_one_or_none()
     if biz is None:

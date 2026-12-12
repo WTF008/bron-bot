@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import bg, services
-from ..auth import current_user, owner_business
+from ..auth import current_user, owner_business, owner_user
 from ..db import get_db
 from ..models import Booking, Business, Offer, Service, Slot, SlotWaitlist, Subscription, User
 from ..schemas import (
@@ -49,7 +49,7 @@ async def _active_booking(db: AsyncSession, slot_id: int) -> Booking | None:
 # ------------------------------------------------------------------ tashkilot
 
 @router.get("/business")
-async def get_my_business(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def get_my_business(user: User = Depends(owner_user), db: AsyncSession = Depends(get_db)):
     biz = (await db.execute(select(Business).where(Business.owner_id == user.id))).scalar_one_or_none()
     if biz is None:
         return {"business": None}
@@ -61,7 +61,7 @@ async def get_my_business(user: User = Depends(current_user), db: AsyncSession =
 
 @router.post("/business")
 async def create_business(
-    body: BusinessIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+    body: BusinessIn, user: User = Depends(owner_user), db: AsyncSession = Depends(get_db)
 ):
     exists = (await db.execute(select(Business.id).where(Business.owner_id == user.id))).scalar_one_or_none()
     if exists:

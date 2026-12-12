@@ -117,13 +117,13 @@ export const Icons = {
   store: I(<><path d="M4 9.5 5.5 4h13L20 9.5" /><path d="M4 9.5a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0" /><path d="M5.5 12v8h13v-8" /><path d="M10 20v-4.5h4V20" /></>),
 }
 
-export function TabBar({ tab, setTab, badges = {}, showAdmin = false }) {
+export function TabBar({ tab, setTab, badges = {}, showAdmin = false, showBiz = false }) {
   const tabs = [
     ['feed', 'Bo‘sh vaqtlar', Icons.flame],
     ['places', 'Joylar', Icons.pin],
     ['mine', 'Bronlarim', Icons.ticket],
-    ['biz', 'Biznesim', Icons.store],
   ]
+  if (showBiz) tabs.push(['biz', 'Biznesim', Icons.store])
   if (showAdmin) tabs.push(['admin', 'Admin', Icons.shield])
   return (
     <nav className="tabbar">

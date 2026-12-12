@@ -38,6 +38,12 @@ export default function App() {
   const openSlot = (id) => setSlotId(id)
   const bump = () => setRefreshKey((k) => k + 1)
 
+  // Ruxsat bo'lmagan bo'limga havola bilan kirilsa — bosh sahifaga
+  useEffect(() => {
+    if (!me?.user) return
+    if ((tab === 'biz' && !me.user.can_own) || (tab === 'admin' && !me.user.is_admin)) setTabState('feed')
+  }, [me, tab])
+
   // Telegram "Orqaga" tugmasi
   useEffect(() => {
     if (slotId) return onBackButton(() => setSlotId(null))
@@ -56,6 +62,7 @@ export default function App() {
     )
   }
   const isAdmin = Boolean(me?.user?.is_admin)
+  const canOwn = Boolean(me?.user?.can_own)
 
   const top = stack[stack.length - 1]
   let page
@@ -64,12 +71,14 @@ export default function App() {
   else if (tab === 'places') page = <PlacesPage openBusiness={openBusiness} />
   else if (tab === 'mine') page = <MyBookingsPage openSlot={openSlot} openBusiness={openBusiness} refreshKey={refreshKey} onChanged={bump} />
   else if (tab === 'admin' && isAdmin) page = <AdminPage />
-  else page = <OwnerPage me={me} reloadMe={reloadMe} refreshKey={refreshKey} />
+  else if (tab === 'biz' && canOwn) page = <OwnerPage me={me} reloadMe={reloadMe} refreshKey={refreshKey} />
+  else if (!me) page = <div className="page"><div className="skel" style={{ height: 120 }} /></div>
+  else page = <FeedPage openSlot={openSlot} refreshKey={refreshKey} />
 
   return (
     <div className="app">
       {page}
-      <TabBar tab={tab} setTab={setTab} showAdmin={isAdmin} />
+      <TabBar tab={tab} setTab={setTab} showAdmin={isAdmin} showBiz={canOwn} />
       <WakingBanner />
       <SlotSheet
         slotId={slotId}

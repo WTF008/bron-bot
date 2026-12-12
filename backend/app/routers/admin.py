@@ -291,6 +291,37 @@ async def _set_user_blocked(db: AsyncSession, user_id: int, blocked: bool) -> di
     return {"ok": True, "is_blocked": blocked}
 
 
+async def _set_owner_access(db: AsyncSession, user_id: int, allowed: bool) -> dict:
+    u = await db.get(User, user_id)
+    if u is None:
+        raise HTTPException(404, "Foydalanuvchi topilmadi")
+    u.can_own = allowed
+    await db.commit()
+    if allowed:
+        from ..routers.bot import open_app_kb
+
+        bg.spawn(
+            tg.send_message(
+                u.tg_id,
+                "✅ <b>Sizga tashkilot egasi huquqi berildi</b>\n\n"
+                "Mini App → «Biznesim» bo‘limida tashkilotingizni qo‘shing: xizmatlar, ish jadvali, "
+                "bronlar va bo‘shagan vaqtlarni qayta sotish statistikasi.",
+                open_app_kb("🏢 Biznesim panelini ochish", "tab=biz"),
+            )
+        )
+    return {"ok": True, "can_own": allowed}
+
+
+@router.post("/users/{user_id}/grant-owner")
+async def grant_owner(user_id: int, _: User = Depends(admin_user), db: AsyncSession = Depends(get_db)):
+    return await _set_owner_access(db, user_id, True)
+
+
+@router.post("/users/{user_id}/revoke-owner")
+async def revoke_owner(user_id: int, _: User = Depends(admin_user), db: AsyncSession = Depends(get_db)):
+    return await _set_owner_access(db, user_id, False)
+
+
 @router.post("/users/{user_id}/block")
 async def block_user(user_id: int, _: User = Depends(admin_user), db: AsyncSession = Depends(get_db)):
     return await _set_user_blocked(db, user_id, True)
