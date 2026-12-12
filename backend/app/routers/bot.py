@@ -10,7 +10,7 @@ from .. import telegram as tg
 from ..auth import is_admin, upsert_user
 from ..config import FRONTEND_URL, WEBHOOK_SECRET
 from ..db import SessionLocal
-from ..models import Booking, Business, Slot, User
+from ..models import Booking, Business, Mute, Slot, Subscription, User
 from ..services import BookingError, booked_text, booking_keyboard, cancelled_text, slot_details, taken_text
 from ..utils import as_utc, category_label, esc, fmt_when, utcnow
 
@@ -251,6 +251,43 @@ async def handle_callback(cq: dict) -> None:
                 chat_id, message_id, cancelled_text(esc(booking.slot.business.name), details)
             )
             bg.spawn(services.after_cancel(booking.id, offer.id, by="client", notify_client=False))
+            return
+
+        if action == "confirm" and arg.isdigit():
+            booking = await db.get(Booking, int(arg))
+            if booking is None or booking.client_id != user.id or booking.status != "active":
+                await tg.answer_callback(cq_id, "Bu bron faol emas", show_alert=True)
+                return
+            booking.confirmed_at = utcnow()
+            await db.commit()
+            await tg.answer_callback(cq_id, "Rahmat! Sizni kutamiz 🙌")
+            if chat_id and message_id:
+                await tg.edit_message_text(
+                    chat_id,
+                    message_id,
+                    f"✅ <b>Tashrifingiz tasdiqlandi</b>\n\n{slot_details(booking.slot)}\n\n"
+                    "Rejangiz o‘zgarsa, bekor qilishni unutmang.",
+                    booking_keyboard(booking.id),
+                )
+            return
+
+        if action == "mute" and arg.isdigit():
+            biz_id = int(arg)
+            exists = (
+                await db.execute(select(Mute.id).where(Mute.client_id == user.id, Mute.business_id == biz_id))
+            ).scalar_one_or_none()
+            if not exists:
+                db.add(Mute(client_id=user.id, business_id=biz_id))
+            await db.execute(
+                Subscription.__table__.delete().where(
+                    Subscription.client_id == user.id, Subscription.business_id == biz_id
+                )
+            )
+            await db.commit()
+            await tg.answer_callback(
+                cq_id, "🔕 Bu joydan bo‘sh vaqt e’lonlari endi kelmaydi. Mini App’da qayta obuna bo‘lish mumkin.",
+                show_alert=True,
+            )
             return
 
         if action == "keep":

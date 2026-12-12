@@ -19,6 +19,17 @@ mijoz vaqtni oladi. Tashkilot bo‘sh vaqt sababli yo‘qotiladigan daromadni ka
 - 🔔 Obuna: «shu joyda bo‘sh vaqt chiqsa xabar ber» (istalgan yoki bitta xizmat bo‘yicha)
 - `/bronlarim` — bot ichida faol bronlar
 
+**Navbat va e’lon auditoriyasi**
+- Band vaqtga **«🔔 Navbatga turish»** — o‘sha vaqt bo‘shasa, navbatdagilarga birinchi bo‘lib «Siz kutgan vaqt bo‘shadi» xabari boradi
+- Bo‘shagan vaqt e’loni: navbatdagilar + obunachilar + oxirgi 180 kunda shu joyda bron qilgan mijozlar (yangi tashkilotda obunachi bo‘lmasa ham e’lon kimgadir yetadi)
+- Har e’londa **«🔕 Bu joydan xabar kelmasin»** tugmasi; qayta obuna bo‘lsa, o‘chirish bekor bo‘ladi
+
+**Bron oldidan eslatma**
+- Bron boshlanishidan ~24 soat oldin: «⏰ Kelasizmi? [✅ Kelaman] [❌ Bekor qilish]»
+- Bekor qilsa — vaqt darhol avtomatik e’lon qilinadi (kelmay qolish o‘rniga qayta sotiladi)
+- Egada: «✅ tasdiqladi» belgisi va «Natija»da eslatmalar statistikasi
+- Rejalashtiruvchi: `.github/workflows/tick.yml` har soatda `GET /api/cron/tick` ni chaqiradi (server uyg‘oq bo‘lsa, har 5 daqiqada ham ishlaydi)
+
 **Tashkilot (Biznesim)**
 - Tashkilot profili, xizmatlar (davomiylik, narx)
 - Jadval: kun bo‘yi vaqtlarni bir bosishda yaratish (masalan 09:00–18:00, 60 daqiqadan, 7 kun)

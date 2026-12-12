@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from datetime import timedelta
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import telegram as tg
 from .config import BOT_USERNAME, FRONTEND_URL
 from .db import SessionLocal
-from .models import Booking, Business, Offer, OfferMessage, Slot, Subscription, User
+from .models import Booking, Business, Mute, Offer, OfferMessage, Slot, SlotWaitlist, Subscription, User
 from .utils import as_utc, category_label, esc, fmt_price, fmt_when, utcnow
 
 log = logging.getLogger("services")
@@ -64,6 +65,14 @@ def offer_text(slot: Slot) -> str:
     )
 
 
+def waitlist_offer_text(slot: Slot) -> str:
+    return (
+        "🔔 <b>Siz navbatda turgan vaqt bo‘shadi!</b>\n\n"
+        f"{slot_details(slot)}\n\n"
+        "⚡ Birinchi tasdiqlagan mijoz oladi — shoshiling!"
+    )
+
+
 def taken_text(slot: Slot) -> str:
     return (
         "⛔ <b>Bu vaqt allaqachon band qilindi</b>\n\n"
@@ -98,11 +107,13 @@ def booking_keyboard(booking_id: int) -> dict:
     return tg.kb([tg.btn("❌ Bronni bekor qilish", f"cancel:{booking_id}")])
 
 
-def offer_keyboard(slot_id: int, private: bool = True) -> dict:
+def offer_keyboard(slot_id: int, private: bool = True, mute_business_id: int | None = None) -> dict:
     if private:
         rows = [[tg.btn("✅ Band qilish", f"claim:{slot_id}")]]
         if FRONTEND_URL:
             rows.append([tg.webapp_btn("📱 Ilovada ko‘rish", f"{FRONTEND_URL}/?slot={slot_id}")])
+        if mute_business_id:
+            rows.append([tg.btn("🔕 Bu joydan xabar kelmasin", f"mute:{mute_business_id}")])
         return tg.kb(*rows)
     # Kanal postlarida — botga deep-link (foydalanuvchi bot bilan suhbat boshlaydi)
     return tg.kb([tg.url_btn("✅ Band qilish", f"https://t.me/{BOT_USERNAME}?start=slot_{slot_id}")])
@@ -173,6 +184,11 @@ async def claim_slot(
     )
     db.add(booking)
     await db.flush()
+    await db.execute(
+        SlotWaitlist.__table__.delete().where(
+            SlotWaitlist.slot_id == slot_id, SlotWaitlist.client_id == user_id
+        )
+    )
     for i, offer in enumerate(open_offers):
         if i == 0:
             offer.status = "claimed"
@@ -238,32 +254,24 @@ async def broadcast_offer(offer_id: int, exclude_user_id: int | None = None, not
         if not biz.is_active:
             return 0
 
-        subs = (
-            await db.execute(
-                select(Subscription).where(
-                    Subscription.business_id == biz.id,
-                    or_(Subscription.service_id.is_(None), Subscription.service_id == slot.service_id),
-                )
+        recipients = await offer_audience(db, slot, exclude_user_id)
+        text_default = offer_text(slot)
+        text_waitlist = waitlist_offer_text(slot)
+
+        async def send(chat_id: int, kind: str) -> tuple[int, dict | None]:
+            if kind == "waitlist":
+                return chat_id, await tg.send_message(chat_id, text_waitlist, offer_keyboard(slot.id))
+            return chat_id, await tg.send_message(
+                chat_id, text_default, offer_keyboard(slot.id, mute_business_id=biz.id)
             )
-        ).scalars().all()
-        recipients = {
-            s.client.tg_id
-            for s in subs
-            if s.client_id != exclude_user_id and s.client_id != biz.owner_id and not s.client.is_blocked
-        }
 
-        text = offer_text(slot)
-        kb_private = offer_keyboard(slot.id, private=True)
-
-        async def send(chat_id: int) -> tuple[int, dict | None]:
-            return chat_id, await tg.send_message(chat_id, text, kb_private)
-
-        results = await asyncio.gather(*(send(cid) for cid in recipients))
+        results = await asyncio.gather(*(send(cid, kind) for cid, kind in recipients.items()))
         sent = 0
         for chat_id, msg in results:
             if msg and isinstance(msg, dict):
                 db.add(OfferMessage(offer_id=offer.id, chat_id=str(chat_id), message_id=msg["message_id"]))
                 sent += 1
+        text = text_default
 
         if biz.channel:
             msg = await tg.send_message(biz.channel, text, offer_keyboard(slot.id, private=False))
@@ -287,9 +295,62 @@ async def broadcast_offer(offer_id: int, exclude_user_id: int | None = None, not
             await tg.send_message(
                 biz.owner.tg_id,
                 f"{notify_owner}\n\n📣 Bo‘sh vaqt avtomatik e’lon qilindi: "
-                f"<b>{sent}</b> ta obunachiga{channel_note} yuborildi.",
+                f"<b>{sent}</b> ta mijozga{channel_note} yuborildi "
+                "(navbatdagilar, obunachilar va avvalgi mijozlaringiz).",
             )
         return sent
+
+
+PAST_CLIENT_DAYS = 180
+
+
+async def offer_audience(db: AsyncSession, slot: Slot, exclude_user_id: int | None) -> dict[int, str]:
+    """E'lon kimga borishi: {tg_id: 'waitlist' | 'subscriber' | 'past'}.
+
+    1) shu vaqtga navbatga turganlar, 2) tashkilot obunachilari (xizmat mos bo'lsa),
+    3) oxirgi 180 kunda shu joyda bron qilgan mijozlar — 🔕 bosganlardan tashqari.
+    """
+    biz = slot.business
+    skip = {biz.owner_id}
+    if exclude_user_id:
+        skip.add(exclude_user_id)
+    muted = set(
+        (await db.execute(select(Mute.client_id).where(Mute.business_id == biz.id))).scalars()
+    )
+    audience: dict[int, str] = {}
+
+    def add(user: User, kind: str) -> None:
+        if user.id in skip or user.is_blocked or user.tg_id in audience:
+            return
+        if kind != "waitlist" and user.id in muted:
+            return
+        audience[user.tg_id] = kind
+
+    for w in (await db.execute(select(SlotWaitlist).where(SlotWaitlist.slot_id == slot.id))).scalars():
+        add(w.client, "waitlist")
+    subs = (
+        await db.execute(
+            select(Subscription).where(
+                Subscription.business_id == biz.id,
+                or_(Subscription.service_id.is_(None), Subscription.service_id == slot.service_id),
+            )
+        )
+    ).scalars().all()
+    for sub in subs:
+        add(sub.client, "subscriber")
+    since = utcnow() - timedelta(days=PAST_CLIENT_DAYS)
+    past = (
+        await db.execute(
+            select(User)
+            .join(Booking, Booking.client_id == User.id)
+            .join(Slot, Slot.id == Booking.slot_id)
+            .where(Slot.business_id == biz.id, Booking.guest_name.is_(None), Booking.created_at >= since)
+            .distinct()
+        )
+    ).scalars().all()
+    for u in past:
+        add(u, "past")
+    return audience
 
 
 async def _close_offer_messages(db: AsyncSession, offer_ids: list[int], winner_booking_id: int | None) -> None:
@@ -430,3 +491,69 @@ async def expire_old_offers() -> int:
             for m in msgs:
                 await tg.edit_message_text(m.chat_id, m.message_id, expired_text(offer.slot))
         return len(offers)
+
+
+# ------------------------------------------------------------------ eslatmalar
+
+REMIND_BEFORE = timedelta(hours=24)   # shu oraliqqa kirgan bronlarga eslatma
+REMIND_MIN_LEFT = timedelta(minutes=90)  # bundan kam qolgan bo'lsa eslatma ma'nosiz
+REMIND_MIN_AGE = timedelta(minutes=60)  # yaqinda qilingan bronga eslatma yubormaymiz
+
+
+def reminder_text(slot: Slot) -> str:
+    return (
+        "⏰ <b>Bron eslatmasi</b>\n\n"
+        f"{slot_details(slot)}\n\n"
+        "Kelasizmi? Rejangiz o‘zgargan bo‘lsa, iltimos hozir bekor qiling — "
+        "vaqt navbatdagi mijozga o‘tadi."
+    )
+
+
+def reminder_keyboard(booking_id: int) -> dict:
+    return tg.kb(
+        [tg.btn("✅ Kelaman", f"confirm:{booking_id}"), tg.btn("❌ Bekor qilish", f"cancel:{booking_id}")]
+    )
+
+
+async def send_due_reminders() -> int:
+    """Bron boshlanishidan ~24 soat oldin «Kelasizmi?» eslatmasini yuboradi (har bronga bir marta)."""
+    now = utcnow()
+    async with SessionLocal() as db:
+        due = (
+            await db.execute(
+                select(Booking)
+                .join(Slot, Slot.id == Booking.slot_id)
+                .join(Business, Business.id == Slot.business_id)
+                .where(
+                    Booking.status == "active",
+                    Booking.guest_name.is_(None),
+                    Booking.reminded_at.is_(None),
+                    Booking.created_at <= now - REMIND_MIN_AGE,
+                    Slot.start_at > now + REMIND_MIN_LEFT,
+                    Slot.start_at <= now + REMIND_BEFORE,
+                    Business.is_active.is_(True),
+                )
+                .limit(200)
+            )
+        ).scalars().all()
+        for b in due:
+            b.reminded_at = now  # avval belgilaymiz — ikki marta yuborilmasin
+        await db.commit()
+        jobs = [
+            tg.send_message(b.client.tg_id, reminder_text(b.slot), reminder_keyboard(b.id))
+            for b in due
+            if not b.client.is_blocked
+        ]
+        await asyncio.gather(*jobs)
+        return len(due)
+
+
+_tick_lock = asyncio.Lock()
+
+
+async def run_tick() -> dict:
+    """Davriy vazifalar: eslatmalar va vaqti o'tgan e'lonlarni yopish."""
+    if _tick_lock.locked():
+        return {"skipped": True}
+    async with _tick_lock:
+        return {"reminders": await send_due_reminders(), "expired_offers": await expire_old_offers()}

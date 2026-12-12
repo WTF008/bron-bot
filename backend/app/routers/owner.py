@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import bg, services
 from ..auth import current_user, owner_business
 from ..db import get_db
-from ..models import Booking, Business, Offer, Service, Slot, Subscription, User
+from ..models import Booking, Business, Offer, Service, Slot, SlotWaitlist, Subscription, User
 from ..schemas import (
     BulkSlotsIn,
     BusinessIn,
@@ -197,6 +197,17 @@ async def day_slots(
                 )
             ).scalars()
         )
+    wait_counts = {}
+    if ids:
+        wait_counts = dict(
+            (
+                await db.execute(
+                    select(SlotWaitlist.slot_id, func.count(SlotWaitlist.id))
+                    .where(SlotWaitlist.slot_id.in_(ids))
+                    .group_by(SlotWaitlist.slot_id)
+                )
+            ).all()
+        )
     return {
         "date": day.isoformat(),
         "slots": [
@@ -204,6 +215,7 @@ async def day_slots(
                 s,
                 booking=owner_booking_out(bookings[s.id]) if s.id in bookings else None,
                 announced=s.id in open_offers,
+                waitlist_count=wait_counts.get(s.id, 0),
             )
             for s in slots
         ],
@@ -399,6 +411,13 @@ async def stats(
     ).scalars().all()
 
     cancelled = [b for b in bookings if b.status == "cancelled"]
+    reminded = [b for b in bookings if b.reminded_at is not None]
+    confirmed = [b for b in reminded if b.confirmed_at is not None]
+    # Eslatmadan keyin oldindan bekor qilingan — vaqt qayta sotish uchun bo'shadi
+    early_cancel = [
+        b for b in reminded
+        if b.status == "cancelled" and b.cancelled_at and as_utc(b.cancelled_at) >= as_utc(b.reminded_at)
+    ]
     recovered = [b for b in bookings if b.via_offer_id is not None and b.status != "cancelled"]
     recovered_revenue = sum(b.slot.price for b in recovered)
 
@@ -461,6 +480,9 @@ async def stats(
         "pending": len(pending),
         "recovery_rate": round(100 * len(recovered) / decided) if decided else None,
         "subscribers": subs,
+        "reminded": len(reminded),
+        "confirmed": len(confirmed),
+        "early_cancel": len(early_cancel),
         "upcoming_free": upcoming_map.get("free", 0),
         "upcoming_booked": upcoming_map.get("booked", 0),
         "events": events,

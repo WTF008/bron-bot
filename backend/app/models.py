@@ -150,6 +150,9 @@ class Booking(Base):
     # Tashkilot o'zi telefon orqali yozib qo'ygan mijoz (Telegram'siz)
     guest_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     guest_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Bron oldidan eslatma yuborilgan va mijoz «Kelaman» deb tasdiqlagan vaqt
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -175,3 +178,30 @@ class Subscription(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     client: Mapped[User] = relationship(lazy="joined")
+
+
+class SlotWaitlist(Base):
+    """Mijoz band vaqtga navbatga turgan: shu vaqt bo'shasa, unga xabar boradi."""
+
+    __tablename__ = "slot_waitlist"
+    __table_args__ = (UniqueConstraint("slot_id", "client_id", name="uq_waitlist_slot_client"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    slot_id: Mapped[int] = mapped_column(ForeignKey("slots.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    client: Mapped[User] = relationship(lazy="joined")
+    slot: Mapped[Slot] = relationship(lazy="joined")
+
+
+class Mute(Base):
+    """Mijoz 🔕 bosgan: bu tashkilotdan bo'sh vaqt e'lonlari kelmasin."""
+
+    __tablename__ = "mutes"
+    __table_args__ = (UniqueConstraint("client_id", "business_id", name="uq_mute_client_business"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

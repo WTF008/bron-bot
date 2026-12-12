@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import bg, services
 from ..auth import current_user
 from ..db import get_db
-from ..models import Booking, Business, Slot, Subscription, User
+from ..models import Booking, Business, Mute, Slot, SlotWaitlist, Subscription, User
 from ..schemas import SubscribeIn, booking_out, business_out, slot_out, user_out
 from ..utils import CATEGORIES, as_utc, utcnow
 
@@ -92,23 +92,62 @@ async def business_free_slots(
     business_id: int,
     days: int = Query(default=7, ge=1, le=31),
     service_id: int | None = None,
-    _: User = Depends(current_user),
+    include_booked: bool = False,
+    user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    """Bo'sh vaqtlar. include_booked=true — band vaqtlar ham (navbatga turish uchun)."""
     biz = await db.get(Business, business_id)
     if biz is None or not biz.is_active:
         return []
     now = utcnow()
+    statuses = ["free", "booked"] if include_booked else ["free"]
     stmt = select(Slot).where(
         Slot.business_id == business_id,
-        Slot.status == "free",
+        Slot.status.in_(statuses),
         Slot.start_at > now,
         Slot.start_at < now + timedelta(days=days),
     )
     if service_id:
         stmt = stmt.where(Slot.service_id == service_id)
-    slots = (await db.execute(stmt.order_by(Slot.start_at).limit(300))).scalars().all()
-    return [slot_out(s) for s in slots]
+    slots = (await db.execute(stmt.order_by(Slot.start_at).limit(400))).scalars().all()
+    if not include_booked:
+        return [slot_out(s) for s in slots]
+
+    booked_ids = [s.id for s in slots if s.status == "booked"]
+    mine_booked, my_wait, wait_counts = set(), set(), {}
+    if booked_ids:
+        mine_booked = set(
+            (
+                await db.execute(
+                    select(Booking.slot_id).where(
+                        Booking.slot_id.in_(booked_ids), Booking.client_id == user.id, Booking.status == "active"
+                    )
+                )
+            ).scalars()
+        )
+        my_wait = set(
+            (
+                await db.execute(
+                    select(SlotWaitlist.slot_id).where(
+                        SlotWaitlist.slot_id.in_(booked_ids), SlotWaitlist.client_id == user.id
+                    )
+                )
+            ).scalars()
+        )
+        wait_counts = dict(
+            (
+                await db.execute(
+                    select(SlotWaitlist.slot_id, func.count(SlotWaitlist.id))
+                    .where(SlotWaitlist.slot_id.in_(booked_ids))
+                    .group_by(SlotWaitlist.slot_id)
+                )
+            ).all()
+        )
+    return [
+        slot_out(s, mine=s.id in mine_booked, waitlisted=s.id in my_wait, waitlist_count=wait_counts.get(s.id, 0))
+        for s in slots
+    ]
 
 
 @router.post("/businesses/{business_id}/subscribe")
@@ -134,6 +173,7 @@ async def subscribe(
         sub = Subscription(client_id=user.id, business_id=business_id)
         db.add(sub)
     sub.service_id = body.service_id
+    await db.execute(Mute.__table__.delete().where(Mute.client_id == user.id, Mute.business_id == business_id))
     await db.commit()
     return {"subscribed": True, "service_id": sub.service_id, "bot_started": user.bot_started}
 
@@ -199,7 +239,72 @@ async def get_slot(slot_id: int, user: User = Depends(current_user), db: AsyncSe
             )
         )
     ).scalar_one_or_none()
-    return slot_out(slot, my_booking_id=mine)
+    my_wait = (
+        await db.execute(
+            select(SlotWaitlist.id).where(SlotWaitlist.slot_id == slot_id, SlotWaitlist.client_id == user.id)
+        )
+    ).scalar_one_or_none()
+    wait_count = (
+        await db.execute(select(func.count(SlotWaitlist.id)).where(SlotWaitlist.slot_id == slot_id))
+    ).scalar_one()
+    return slot_out(slot, my_booking_id=mine, waitlisted=my_wait is not None, waitlist_count=wait_count)
+
+
+@router.post("/slots/{slot_id}/waitlist")
+async def join_waitlist(slot_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Band vaqtga navbatga turish: bo'shasa, birinchilardan bo'lib xabar olasiz."""
+    slot = await db.get(Slot, slot_id)
+    if slot is None or not slot.business.is_active:
+        raise HTTPException(404, "Vaqt topilmadi")
+    if as_utc(slot.start_at) <= utcnow():
+        raise HTTPException(410, {"code": "expired", "message": "Bu vaqt o‘tib ketdi"})
+    if slot.status == "free":
+        raise HTTPException(409, {"code": "free", "message": "Bu vaqt bo‘sh — uni hoziroq band qilishingiz mumkin"})
+    if slot.status != "booked":
+        raise HTTPException(409, {"code": "closed", "message": "Bu vaqtga navbat yo‘q"})
+    mine = (
+        await db.execute(
+            select(Booking.id).where(
+                Booking.slot_id == slot_id, Booking.client_id == user.id, Booking.status == "active"
+            )
+        )
+    ).scalar_one_or_none()
+    if mine:
+        raise HTTPException(409, {"code": "already_yours", "message": "Bu vaqt allaqachon sizniki"})
+    exists = (
+        await db.execute(
+            select(SlotWaitlist.id).where(SlotWaitlist.slot_id == slot_id, SlotWaitlist.client_id == user.id)
+        )
+    ).scalar_one_or_none()
+    if not exists:
+        db.add(SlotWaitlist(slot_id=slot_id, client_id=user.id))
+        await db.commit()
+    count = (
+        await db.execute(select(func.count(SlotWaitlist.id)).where(SlotWaitlist.slot_id == slot_id))
+    ).scalar_one()
+    return {"waitlisted": True, "waitlist_count": count, "bot_started": user.bot_started}
+
+
+@router.delete("/slots/{slot_id}/waitlist")
+async def leave_waitlist(slot_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await db.execute(
+        SlotWaitlist.__table__.delete().where(SlotWaitlist.slot_id == slot_id, SlotWaitlist.client_id == user.id)
+    )
+    await db.commit()
+    return {"waitlisted": False}
+
+
+@router.get("/my/waitlist")
+async def my_waitlist(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    rows = (
+        await db.execute(
+            select(SlotWaitlist)
+            .join(Slot, Slot.id == SlotWaitlist.slot_id)
+            .where(SlotWaitlist.client_id == user.id, Slot.start_at > utcnow())
+            .order_by(Slot.start_at)
+        )
+    ).scalars().all()
+    return [slot_out(w.slot, waitlisted=True) for w in rows]
 
 
 @router.post("/slots/{slot_id}/book")

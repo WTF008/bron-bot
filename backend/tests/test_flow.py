@@ -149,7 +149,7 @@ async def test_full_flow():
         assert json.loads(offers_b[0]["reply_markup"])["inline_keyboard"][0][0]["callback_data"] == f"claim:{slot_id}"
         assert sent("sendMessage", "@lola_salon"), "kanalga ham e'lon qilinishi kerak"
         owner_msgs = [m["text"] for m in sent("sendMessage", 1)]
-        assert any("Mijoz bronni bekor qildi" in t and "<b>2</b> ta obunachiga" in t for t in owner_msgs)
+        assert any("Mijoz bronni bekor qildi" in t and "<b>2</b> ta mijozga" in t for t in owner_msgs)
 
         # Lentada "hot" bo'lib turadi
         r = await api.get("/api/slots/free", headers=h(A))
@@ -332,3 +332,114 @@ async def test_admin_panel():
         await bg.drain()
         assert len([m for m in sent("sendMessage") if "Yangi tashkilotlar" in m["text"]]) == n
         assert any("Xabar yuborildi" in m["text"] for m in sent("sendMessage", 6862946049))
+
+
+@pytest.mark.anyio
+async def test_waitlist_past_clients_reminders():
+    """Navbat, avvalgi mijozlarga e'lon, 🔕 o'chirish va bron oldidan eslatma."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import update as sa_update
+
+    from app import services
+    from app.db import SessionLocal
+    from app.models import Booking
+
+    hdr = {"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET}
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as api:
+        # Yangi tashkilot — obunachisi yo'q
+        O2, P, Q, W = "40:Avto egasi", "41:Pulat", "42:Qodir", "43:Vali"
+        await api.post("/api/owner/business", json={"name": "Turbo Avto", "category": "avtoservis"}, headers=h(O2))
+        svc = (await api.post("/api/owner/services", json={"name": "Moy almashtirish", "duration_min": 60,
+                                                             "price": 150000}, headers=h(O2))).json()
+        d = (today_local() + timedelta(days=3)).isoformat()
+        await api.post("/api/owner/slots/bulk", headers=h(O2),
+                       json={"service_id": svc["id"], "date": d, "start": "10:00", "end": "13:00"})
+        slots = (await api.get(f"/api/owner/slots?date={d}", headers=h(O2))).json()["slots"]
+        s1, s2, s3 = (x["id"] for x in slots)
+
+        # Pulat oldin shu yerda bron qilgan (avvalgi mijoz), so'ng Qodir 10:00 ni oladi
+        r = await api.post(f"/api/slots/{s2}/book", headers=h(P))
+        assert r.status_code == 200
+        r = await api.post(f"/api/slots/{s1}/book", headers=h(Q))
+        qb = r.json()["id"]
+
+        # Vali band 10:00 ga navbatga turadi
+        biz_id = slots[0]["business_id"]
+        lst = (await api.get(f"/api/businesses/{biz_id}/slots?include_booked=true", headers=h(W))).json()
+        booked = next(x for x in lst if x["id"] == s1)
+        assert booked["status"] == "booked" and booked["waitlisted"] is False
+        r = await api.post(f"/api/slots/{s1}/waitlist", headers=h(W))
+        assert r.json()["waitlisted"] is True and r.json()["waitlist_count"] == 1
+        assert (await api.post(f"/api/slots/{s3}/waitlist", headers=h(W))).json()["detail"]["code"] == "free"
+        assert (await api.post(f"/api/slots/{s1}/waitlist", headers=h(Q))).json()["detail"]["code"] == "already_yours"
+        assert len((await api.get("/api/my/waitlist", headers=h(W))).json()) == 1
+        day = (await api.get(f"/api/owner/slots?date={d}", headers=h(O2))).json()["slots"]
+        assert next(x for x in day if x["id"] == s1)["waitlist_count"] == 1
+
+        # Qodir bekor qiladi → navbatdagi Vali + avvalgi mijoz Pulat xabar oladi (obunachi yo'q bo'lsa ham)
+        tg.SENT.clear()
+        await api.post(f"/api/bookings/{qb}/cancel", headers=h(Q))
+        await bg.drain()
+        vali = [m for m in sent("sendMessage", 43) if "navbatda turgan vaqt" in m["text"]]
+        pulat = [m for m in sent("sendMessage", 41) if "Bo‘sh vaqt chiqdi" in m["text"]]
+        assert len(vali) == 1 and len(pulat) == 1
+        assert "mute:" in pulat[0]["reply_markup"] and "mute:" not in vali[0]["reply_markup"]
+        assert not [m for m in sent("sendMessage", 42) if "Bo‘sh vaqt chiqdi" in m["text"]]
+
+        # Pulat 🔕 bosadi → keyingi safar unga kelmaydi
+        r = await api.post("/tg/webhook", headers=hdr, json=callback(41, f"mute:{biz_id}", 7001))
+        assert any("kelmaydi" in a["text"] for a in sent("answerCallbackQuery"))
+
+        # Vali tugmani bosib oladi va navbatdan chiqariladi
+        await api.post("/tg/webhook", headers=hdr, json=callback(43, f"claim:{s1}", 7002))
+        await bg.drain()
+        assert (await api.get("/api/my/waitlist", headers=h(W))).json() == []
+
+        # Vali bekor qilsa — Pulat (🔕) ga xabar bormaydi, Qodir (avvalgi mijoz) ga boradi
+        vb = (await api.get("/api/my/bookings", headers=h(W))).json()["upcoming"][0]["id"]
+        tg.SENT.clear()
+        await api.post(f"/api/bookings/{vb}/cancel", headers=h(W))
+        await bg.drain()
+        assert not [m for m in sent("sendMessage", 41) if "Bo‘sh vaqt" in m["text"]]
+        assert [m for m in sent("sendMessage", 42) if "Bo‘sh vaqt chiqdi" in m["text"]]
+
+        # Pulat Mini App'da qayta obuna bo'lsa — 🔕 bekor bo'ladi
+        await api.post(f"/api/businesses/{biz_id}/subscribe", json={}, headers=h(P))
+
+        # --- Eslatma: Pulatning broni 20 soatdan keyin boshlanadi deb surib qo'yamiz
+        async with SessionLocal() as db:
+            pb = (await db.execute(select_booking(P))).scalar_one()
+            start = datetime.now(timezone.utc) + timedelta(hours=20)
+            await db.execute(sa_update(Booking).where(Booking.id == pb.id).values(
+                created_at=datetime.now(timezone.utc) - timedelta(hours=3)))
+            from app.models import Slot
+            await db.execute(sa_update(Slot).where(Slot.id == pb.slot_id).values(
+                start_at=start, end_at=start + timedelta(hours=1)))
+            await db.commit()
+            pb_id = pb.id
+        tg.SENT.clear()
+        r = await api.get("/api/cron/tick")
+        assert r.json()["reminders"] >= 1
+        rem = [m for m in sent("sendMessage", 41) if "Bron eslatmasi" in m["text"]]
+        assert len(rem) == 1 and f"confirm:{pb_id}" in rem[0]["reply_markup"]
+        assert (await api.get("/api/cron/tick")).json()["reminders"] == 0  # ikkinchi marta yuborilmaydi
+
+        await api.post("/tg/webhook", headers=hdr, json=callback(41, f"confirm:{pb_id}", 7003))
+        st = (await api.get("/api/owner/stats", headers=h(O2))).json()
+        assert st["reminded"] == 1 and st["confirmed"] == 1
+        assert services.REMIND_BEFORE == timedelta(hours=24)
+
+
+def select_booking(dev_user: str):
+    from sqlalchemy import select
+
+    from app.models import Booking, User
+
+    tg_id = int(dev_user.split(":")[0])
+    return (
+        select(Booking)
+        .join(User, User.id == Booking.client_id)
+        .where(User.tg_id == tg_id, Booking.status == "active")
+    )

@@ -60,14 +60,15 @@ async def setup_telegram() -> None:
         )
 
 
-async def expiry_loop() -> None:
+async def tick_loop() -> None:
+    """Server uyg'oq turgan paytda har 5 daqiqada: eslatmalar + eskirgan e'lonlar."""
     while True:
         try:
-            n = await services.expire_old_offers()
-            if n:
-                log.info("%s ta e'lon muddati tugadi", n)
+            res = await services.run_tick()
+            if res.get("reminders") or res.get("expired_offers"):
+                log.info("tick: %s", res)
         except Exception:
-            log.exception("expiry_loop xato")
+            log.exception("tick_loop xato")
         await asyncio.sleep(300)
 
 
@@ -78,7 +79,7 @@ async def lifespan(app: FastAPI):
         await setup_telegram()
     except Exception:
         log.exception("Telegram sozlashda xato")
-    task = asyncio.create_task(expiry_loop())
+    task = asyncio.create_task(tick_loop())
     yield
     task.cancel()
     with suppress(asyncio.CancelledError):
@@ -101,11 +102,18 @@ app.include_router(admin.router)
 app.include_router(bot.router)
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 async def root():
     return {"name": "Bron bot API", "status": "ok"}
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
     return {"ok": True}
+
+
+@app.api_route("/api/cron/tick", methods=["GET", "POST"])
+async def cron_tick():
+    """Tashqi rejalashtiruvchi (GitHub Actions) har soatda chaqiradi: serverni uyg'otadi va
+    eslatmalarni yuboradi. Idempotent — har bron uchun eslatma faqat bir marta ketadi."""
+    return await services.run_tick()

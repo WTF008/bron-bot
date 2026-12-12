@@ -1,0 +1,21 @@
+# Har soatda backend'ni uyg'otib, bron oldidan eslatmalarni yuboradi va eskirgan e'lonlarni yopadi.
+# Render bepul serveri uxlab qolsa ham eslatmalar o'z vaqtida ketishi uchun.
+name: Eslatmalar (soatlik)
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Backend tick
+        run: |
+          for i in 1 2 3; do
+            if curl -fsS -m 90 https://bron1ar-api.onrender.com/api/cron/tick; then exit 0; fi
+            sleep 20
+          done
+          echo "Backend javob bermadi" && exit 1

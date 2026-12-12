@@ -198,6 +198,8 @@ function Schedule({ biz, goServices, refreshKey }) {
                   </div>
                 </div>
                 <div className="row" style={{ gap: 5 }}>
+                  {s.booking?.confirmed && <span className="badge ok">✅</span>}
+                  {s.waitlist_count > 0 && <span className="badge accent">👥 {s.waitlist_count}</span>}
                   {s.booking?.recovered && <span className="badge hot">♻️</span>}
                   {s.status === 'free' && s.announced && !past && <span className="badge hot">📣 E’lon</span>}
                   <span className={`badge ${tone}`}>{past ? 'O‘tdi' : label}</span>
@@ -313,12 +315,22 @@ function SlotActions({ slot, onClose, onChanged }) {
 
       {slot.status === 'booked' && c && (
         <>
+          {slot.waitlist_count > 0 && (
+            <div className="notice" style={{ marginBottom: 12 }}>👥 Bu vaqtga <b>{slot.waitlist_count} kishi</b> navbatda. Mijoz bekor qilsa, ularga birinchi bo‘lib xabar boradi.</div>
+          )}
           <div className="card" style={{ marginBottom: 12 }}>
             <div className="row">
               <div className="biz-ava" style={{ fontSize: 22 }}>{c.guest ? '📞' : '👤'}</div>
               <div className="grow">
                 <div style={{ fontWeight: 700 }}>{c.name}</div>
                 <div className="hint">{c.guest ? 'Telefon orqali yozilgan' : 'Telegram orqali'}{slot.booking.recovered ? ' · ♻️ bo‘shagan vaqtdan' : ''}</div>
+                {!c.guest && (
+                  <div className="hint">
+                    {slot.booking.confirmed ? '✅ Eslatmadan keyin kelishini tasdiqladi'
+                      : slot.booking.reminded ? '⏰ Eslatma yuborildi, javob kutilmoqda'
+                        : '⏰ Bron vaqtidan ~24 soat oldin eslatma boradi'}
+                  </div>
+                )}
               </div>
             </div>
             <div className="row wrap" style={{ marginTop: 10 }}>
@@ -400,6 +412,15 @@ function Stats() {
             <div className="stat"><b>{st.subscribers}</b><span>Obunachilar</span></div>
             <div className="stat"><b>{st.upcoming_booked}</b><span>Kelgusi bronlar</span></div>
             <div className="stat"><b>{st.upcoming_free}</b><span>Kelgusi bo‘sh vaqtlar</span></div>
+          </div>
+          <div className="card" style={{ marginTop: 10 }}>
+            <b>⏰ Bron oldidan eslatmalar</b>
+            <div className="grid3" style={{ marginTop: 10, textAlign: 'center' }}>
+              <div><b style={{ fontSize: 20 }}>{st.reminded}</b><div className="hint">yuborildi</div></div>
+              <div><b style={{ fontSize: 20, color: 'var(--ok)' }}>{st.confirmed}</b><div className="hint">«Kelaman»</div></div>
+              <div><b style={{ fontSize: 20, color: 'var(--hot)' }}>{st.early_cancel}</b><div className="hint">oldindan bekor</div></div>
+            </div>
+            <div className="hint" style={{ marginTop: 8 }}>Mijoz oldindan bekor qilsa, vaqt avtomatik e’lon qilinadi va qayta sotiladi — kelmay qolish o‘rniga.</div>
           </div>
           {st.recovery_rate != null && (
             <div className="card" style={{ marginTop: 10 }}>

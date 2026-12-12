@@ -41,7 +41,30 @@ export function SlotSheet({ slotId, onClose, onBooked, goMine }) {
     if (ok) toast('Raqamingiz yuborildi ✅', 'success')
   }
 
+  async function toggleWaitlist() {
+    setBusy(true)
+    haptic('medium')
+    try {
+      if (slot.waitlisted) {
+        await api(`/api/slots/${slotId}/waitlist`, { method: 'DELETE' })
+        setSlot({ ...slot, waitlisted: false, waitlist_count: Math.max(0, slot.waitlist_count - 1) })
+        toast('Navbatdan chiqdingiz')
+      } else {
+        const r = await api(`/api/slots/${slotId}/waitlist`, { method: 'POST' })
+        setSlot({ ...slot, waitlisted: true, waitlist_count: r.waitlist_count })
+        toast('🔔 Navbatga turdingiz. Vaqt bo‘shasa, darhol xabar beramiz', 'success')
+        if (!r.bot_started) await requestWriteAccess()
+      }
+      onBooked?.(null)
+    } catch (e) {
+      toast(e.message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const free = slot && slot.status === 'free' && !slot.is_past
+  const canWait = slot && slot.status === 'booked' && !slot.is_past && !slot.my_booking_id
   return (
     <Sheet open={!!slotId} onClose={onClose}>
       {!slot && !error && <div className="row" style={{ justifyContent: 'center', padding: 40 }}><div className="spinner" /></div>}
@@ -85,11 +108,23 @@ export function SlotSheet({ slotId, onClose, onBooked, goMine }) {
             <div className="kv"><span>Narx</span><span>{price(slot.price)}</span></div>
           </div>
           {error && <div className="notice hot" style={{ marginBottom: 12 }}>{error}</div>}
+          {canWait && !error && (
+            <div className="notice" style={{ marginBottom: 12 }}>
+              {slot.waitlisted
+                ? <>🔔 <b>Siz navbatdasiz.</b> Bu vaqt bo‘shasa, Telegram’ga birinchilardan bo‘lib xabar keladi — tezroq tasdiqlagan oladi.</>
+                : <>Bu vaqt hozir band. <b>Navbatga turing</b> — mijoz bekor qilsa, sizga darhol xabar keladi.</>}
+              {slot.waitlist_count > 0 && <div className="hint" style={{ marginTop: 4 }}>Navbatda: {slot.waitlist_count} kishi</div>}
+            </div>
+          )}
           {slot.my_booking_id ? (
             <button className="btn ok block" onClick={() => { onClose(); goMine?.() }}>✅ Bu vaqt sizniki — bronlarimda</button>
           ) : free && !error ? (
             <button className={`btn block ${slot.hot ? 'hot' : 'primary'}`} disabled={busy} onClick={book}>
               {busy ? <div className="spinner" /> : slot.hot ? '⚡ Band qilish' : 'Band qilish'}
+            </button>
+          ) : canWait && !error ? (
+            <button className={`btn block ${slot.waitlisted ? 'danger' : 'primary'}`} disabled={busy} onClick={toggleWaitlist}>
+              {busy ? <div className="spinner" /> : slot.waitlisted ? 'Navbatdan chiqish' : '🔔 Navbatga turish'}
             </button>
           ) : (
             <button className="btn block" onClick={onClose}>Boshqa vaqt tanlash</button>
@@ -220,7 +255,7 @@ export function BusinessPage({ id, openSlot, refreshKey }) {
 
   const load = useCallback(() => {
     api(`/api/businesses/${id}`).then(setBiz).catch((e) => setError(e.message))
-    api(`/api/businesses/${id}/slots?days=14`).then(setSlots).catch(() => setSlots([]))
+    api(`/api/businesses/${id}/slots?days=14&include_booked=true`).then(setSlots).catch(() => setSlots([]))
   }, [id])
   useEffect(() => { load() }, [load, refreshKey])
 
@@ -228,6 +263,7 @@ export function BusinessPage({ id, openSlot, refreshKey }) {
   const byDate = useMemo(() => groupByDate(filtered), [filtered])
   const activeDate = date && byDate.some(([d]) => d === date) ? date : byDate[0]?.[0]
   const daySlots = byDate.find(([d]) => d === activeDate)?.[1] || []
+  const dayFree = daySlots.filter((s) => s.status === 'free').length
 
   async function subscribe(serviceId) {
     try {
@@ -290,7 +326,7 @@ export function BusinessPage({ id, openSlot, refreshKey }) {
 
       <div className="h2">Bo‘sh vaqtlar</div>
       {!slots && <Skeleton n={2} />}
-      {slots && byDate.length === 0 && <Empty icon="🗓" title="Yaqin kunlarda bo‘sh vaqt yo‘q" text="Obuna bo‘lsangiz, vaqt bo‘shashi bilan xabar beramiz." />}
+      {slots && byDate.length === 0 && <Empty icon="🗓" title="Yaqin kunlarda vaqt yo‘q" text="Obuna bo‘lsangiz, vaqt bo‘shashi bilan xabar beramiz." />}
       {byDate.length > 0 && (
         <>
           <div className="days">
@@ -304,11 +340,20 @@ export function BusinessPage({ id, openSlot, refreshKey }) {
               )
             })}
           </div>
-          <div className="hint" style={{ margin: '4px 2px 10px' }}>{dayLabel(activeDate)} · {daySlots.length} ta vaqt</div>
+          <div className="hint" style={{ margin: '4px 2px 10px' }}>
+            {dayLabel(activeDate)} · {dayFree} ta bo‘sh{daySlots.length > dayFree ? ` · ${daySlots.length - dayFree} ta band (navbatga turish mumkin)` : ''}
+          </div>
           <div className="times">
-            {daySlots.map((s) => (
-              <button key={s.id} className={`time-btn ${s.hot ? 'hot' : ''}`} onClick={() => { haptic(); openSlot(s.id) }}>{s.time}</button>
-            ))}
+            {daySlots.map((s) => {
+              const booked = s.status !== 'free'
+              const cls = s.mine ? 'mine' : booked ? (s.waitlisted ? 'booked wait' : 'booked') : s.hot ? 'hot' : ''
+              return (
+                <button key={s.id} className={`time-btn ${cls}`} onClick={() => { haptic(); openSlot(s.id) }}>
+                  {s.time}
+                  {booked && <small>{s.mine ? 'sizniki' : s.waitlisted ? '🔔 navbatda' : 'band'}</small>}
+                </button>
+              )
+            })}
           </div>
         </>
       )}
@@ -354,12 +399,14 @@ export function MyBookingsPage({ openSlot, openBusiness, refreshKey, onChanged }
   const toast = useToast()
   const [data, setData] = useState(null)
   const [subs, setSubs] = useState([])
+  const [waits, setWaits] = useState([])
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(null)
 
   const load = useCallback(() => {
     api('/api/my/bookings').then(setData).catch((e) => setError(e.message))
     api('/api/my/subscriptions').then(setSubs).catch(() => {})
+    api('/api/my/waitlist').then(setWaits).catch(() => {})
   }, [])
   useEffect(() => { load() }, [load, refreshKey])
 
@@ -399,7 +446,7 @@ export function MyBookingsPage({ openSlot, openBusiness, refreshKey, onChanged }
               <div className="grow">
                 <div className="row" style={{ gap: 6, marginBottom: 2 }}>
                   {b.recovered && <span className="badge hot">🔥 Bo‘shagan vaqt</span>}
-                  <span className="badge ok">Tasdiqlangan</span>
+                  <span className="badge ok">{b.confirmed ? '✅ Kelishingiz tasdiqlangan' : 'Tasdiqlangan'}</span>
                 </div>
                 <div className="slot-title">{b.slot.business_emoji} {b.slot.business_name}</div>
                 <div className="slot-meta">{b.slot.service_name}{b.slot.master ? ` · ${b.slot.master}` : ''}</div>
@@ -416,6 +463,16 @@ export function MyBookingsPage({ openSlot, openBusiness, refreshKey, onChanged }
           </div>
         ))}
       </div>
+
+      {waits.length > 0 && (
+        <>
+          <div className="h2">⏳ Navbatdagi vaqtlarim</div>
+          <div className="hint" style={{ margin: '-4px 2px 10px' }}>Bu vaqtlar band. Bo‘shasa, sizga birinchilardan bo‘lib xabar keladi.</div>
+          <div className="list">
+            {waits.map((s) => <SlotCard key={s.id} slot={s} onClick={() => openSlot(s.id)} />)}
+          </div>
+        </>
+      )}
 
       {subs.length > 0 && (
         <>

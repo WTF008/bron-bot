@@ -169,6 +169,7 @@ def booking_out(b: Booking) -> dict:
         "recovered": b.via_offer_id is not None,
         "created_at": as_utc(b.created_at).isoformat(),
         "can_cancel": b.status == "active" and as_utc(b.slot.start_at) > utcnow(),
+        "confirmed": b.confirmed_at is not None,
         "slot": slot_out(b.slot),
         "business_phone": b.slot.business.phone,
     }
@@ -188,5 +189,7 @@ def owner_booking_out(b: Booking) -> dict:
         "id": b.id,
         "status": b.status,
         "recovered": b.via_offer_id is not None,
+        "reminded": b.reminded_at is not None,
+        "confirmed": b.confirmed_at is not None,
         "client": client,
     }

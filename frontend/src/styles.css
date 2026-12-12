@@ -182,6 +182,10 @@ textarea.input { height: auto; min-height: 80px; padding: 12px 14px; resize: ver
 .time-btn { height: 46px; border-radius: 13px; background: var(--card); box-shadow: var(--shadow); font-weight: 800; font-size: 16px; font-variant-numeric: tabular-nums; position: relative; }
 .time-btn.hot { background: linear-gradient(150deg, var(--hot), var(--hot-2)); color: #fff; }
 .time-btn:active { transform: scale(0.95); }
+.time-btn small { display: block; font-size: 10.5px; font-weight: 700; margin-top: -2px; opacity: 0.85; }
+.time-btn.booked { background: var(--soft); box-shadow: none; color: var(--hint); height: 52px; }
+.time-btn.booked.wait { background: var(--accent-soft); color: var(--accent); }
+.time-btn.mine { background: var(--ok-soft); color: var(--ok); box-shadow: none; height: 52px; }
 
 /* ---------- stats ---------- */
 .hero {
